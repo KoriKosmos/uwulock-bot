@@ -1,0 +1,22 @@
+services:
+  bot:
+    build: .
+    image: uwulock-bot
+    env_file:
+      # Supplies DISCORD_TOKEN, and optionally DEV_GUILD_ID. Never committed —
+      # copy .env.example and fill it in on the host.
+      - .env
+    volumes:
+      # The lock state. A named volume rather than a bind mount because nothing
+      # on the host needs to read it, and it must not be lost on rebuild.
+      - uwulock_state:/data
+    restart: unless-stopped
+    logging:
+      # A bot that has been up for months should not have unbounded logs.
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  uwulock_state:
