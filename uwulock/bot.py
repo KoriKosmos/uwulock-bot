@@ -1,0 +1,216 @@
+"""The bot itself: slash commands to lock, and the listener that does the work."""
+
+import logging
+import os
+
+import discord
+from discord import app_commands
+
+from .relay import WebhookRelay
+from .state import LockStore
+from .uwuify import uwuify
+
+log = logging.getLogger("uwulock.bot")
+
+# Where the lock state lives. Overridable because in the container it has to
+# sit on a mounted volume, not inside the image.
+DEFAULT_STATE_PATH = "state/locks.json"
+
+
+class UwuLockBot(discord.Client):
+    def __init__(self, state_path=None, dev_guild_id=None):
+        intents = discord.Intents.default()
+        # Privileged, and must also be ticked in the developer portal. Without
+        # it every message arrives with empty content and the bot silently
+        # reposts nothing.
+        intents.message_content = True
+        super().__init__(intents=intents)
+
+        self.tree = app_commands.CommandTree(self)
+        self.locks = LockStore(state_path or DEFAULT_STATE_PATH)
+        self.relay = WebhookRelay(self)
+        self.dev_guild_id = dev_guild_id
+        register_commands(self)
+
+    async def setup_hook(self):
+        # Global commands can take up to an hour to appear. Copying them to one
+        # guild makes them available immediately, which is the difference
+        # between a usable dev loop and guessing.
+        if self.dev_guild_id:
+            guild = discord.Object(id=self.dev_guild_id)
+            self.tree.copy_global_to(guild=guild)
+            await self.tree.sync(guild=guild)
+            log.info("commands synced to dev guild %s", self.dev_guild_id)
+        else:
+            await self.tree.sync()
+            log.info("commands synced globally")
+
+    async def on_ready(self):
+        log.info("connected as %s (%s)", self.user, self.user.id)
+
+    async def on_message(self, message):
+        if not self._should_uwulock(message):
+            return
+
+        content = uwuify(message.content)
+
+        # Repost first. If it fails — no Manage Webhooks, webhook cap reached —
+        # the original must survive, or the bot eats messages and says nothing.
+        if not await self.relay.repost(message, content):
+            return
+
+        try:
+            await message.delete()
+        except discord.Forbidden:
+            log.warning(
+                "reposted in #%s but cannot delete originals (missing Manage "
+                "Messages) — messages will appear twice",
+                message.channel,
+            )
+        except discord.NotFound:
+            pass  # Already gone; someone else deleted it first.
+
+    def _should_uwulock(self, message):
+        if message.guild is None:
+            return False
+        # webhook_id catches our own reposts. Without this the bot uwuifies its
+        # own output forever.
+        if message.webhook_id is not None or message.author.bot:
+            return False
+        if not self.locks.is_locked(message.guild.id, message.author.id):
+            return False
+        # Nothing to repost: system messages, sticker-only messages, polls.
+        # Deleting those would destroy content the bot cannot reproduce.
+        return bool(message.content or message.attachments)
+
+
+def _may_target(interaction, member):
+    """Whether the caller is allowed to lock `member`. Returns a reason or None.
+
+    Mirrors how Discord gates its own moderation actions: role hierarchy
+    applies, so this cannot be used against someone who outranks you.
+    """
+    if member.bot:
+        return "Bots can't be uwulocked."
+    if member == interaction.user:
+        return None  # Locking yourself is allowed. Enjoy.
+    if interaction.user == interaction.guild.owner:
+        return None
+    if member == interaction.guild.owner:
+        return "You can't uwulock the server owner."
+    if member.top_role >= interaction.user.top_role:
+        return "You can't uwulock someone with a role equal to or above yours."
+    return None
+
+
+def register_commands(bot):
+    """Attach the slash commands to the bot's tree.
+
+    Every command is gated on Manage Messages twice over: default_permissions
+    hides it from members who lack the permission, and the runtime check
+    re-verifies, because default_permissions is only a default — a server admin
+    can override it in the integrations menu.
+    """
+
+    @bot.tree.command(
+        name="uwulock",
+        description="Uwuify everything a member says until they're unlocked.",
+    )
+    @app_commands.describe(member="Who to uwulock")
+    @app_commands.default_permissions(manage_messages=True)
+    @app_commands.guild_only()
+    async def uwulock_cmd(interaction: discord.Interaction, member: discord.Member):
+        if not interaction.user.guild_permissions.manage_messages:
+            await interaction.response.send_message(
+                "You need Manage Messages to use this.", ephemeral=True
+            )
+            return
+
+        refusal = _may_target(interaction, member)
+        if refusal:
+            await interaction.response.send_message(refusal, ephemeral=True)
+            return
+
+        if not bot.locks.lock(interaction.guild.id, member.id):
+            await interaction.response.send_message(
+                f"{member.display_name} is already uwulocked.", ephemeral=True
+            )
+            return
+
+        log.info(
+            "%s locked %s in guild %s",
+            interaction.user.id, member.id, interaction.guild.id,
+        )
+        # Public on purpose: an impersonation-shaped feature should not be
+        # usable silently.
+        await interaction.response.send_message(
+            f"{member.mention} has been uwulocked. owo",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @bot.tree.command(name="uwuunlock", description="Release a member from uwulock.")
+    @app_commands.describe(member="Who to release")
+    @app_commands.default_permissions(manage_messages=True)
+    @app_commands.guild_only()
+    async def uwuunlock_cmd(interaction: discord.Interaction, member: discord.Member):
+        if not interaction.user.guild_permissions.manage_messages:
+            await interaction.response.send_message(
+                "You need Manage Messages to use this.", ephemeral=True
+            )
+            return
+
+        if not bot.locks.unlock(interaction.guild.id, member.id):
+            await interaction.response.send_message(
+                f"{member.display_name} isn't uwulocked.", ephemeral=True
+            )
+            return
+
+        log.info(
+            "%s unlocked %s in guild %s",
+            interaction.user.id, member.id, interaction.guild.id,
+        )
+        await interaction.response.send_message(
+            f"{member.mention} has been released.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+    @bot.tree.command(
+        name="uwulocked", description="List everyone currently uwulocked here."
+    )
+    @app_commands.default_permissions(manage_messages=True)
+    @app_commands.guild_only()
+    async def uwulocked_cmd(interaction: discord.Interaction):
+        locked = bot.locks.locked_in(interaction.guild.id)
+        if not locked:
+            await interaction.response.send_message(
+                "Nobody is uwulocked here.", ephemeral=True
+            )
+            return
+
+        lines = "\n".join(f"- <@{user_id}>" for user_id in locked)
+        await interaction.response.send_message(
+            f"Currently uwulocked:\n{lines}",
+            ephemeral=True,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+def run():
+    """Entry point. Reads config from the environment and blocks forever."""
+    logging.basicConfig(
+        level=os.environ.get("LOG_LEVEL", "INFO").upper(),
+        format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+    )
+
+    token = os.environ.get("DISCORD_TOKEN")
+    if not token:
+        raise SystemExit("DISCORD_TOKEN is not set")
+
+    dev_guild = os.environ.get("DEV_GUILD_ID")
+    bot = UwuLockBot(
+        state_path=os.environ.get("UWULOCK_STATE"),
+        dev_guild_id=int(dev_guild) if dev_guild else None,
+    )
+    # log_handler=None keeps discord.py from installing its own handler on top
+    # of the one configured above, which would double every line.
+    bot.run(token, log_handler=None)
