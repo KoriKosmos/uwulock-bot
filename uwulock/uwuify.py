@@ -37,7 +37,7 @@ SUBSTITUTIONS = [
 ]
 
 
-def _match_case(source, replacement):
+def match_case(source, replacement):
     """Re-case `replacement` to follow `source`: THE -> DA, The -> Da."""
     if source.isupper() and len(source) > 1:
         return replacement.upper()
@@ -100,7 +100,7 @@ def _pick_face(rng):
 def _uwuify_span(text, rng):
     """Apply every transform to one unprotected span."""
     text = WORD_SWAP_RE.sub(
-        lambda m: _match_case(m.group(0), WORD_SWAPS[m.group(0).lower()]), text
+        lambda m: match_case(m.group(0), WORD_SWAPS[m.group(0).lower()]), text
     )
     for pattern, replacement in SUBSTITUTIONS:
         text = pattern.sub(replacement, text)

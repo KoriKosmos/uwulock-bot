@@ -47,7 +47,16 @@ A lock carries a style, chosen when it is set and changeable afterwards with
 | `vapor` | Ｈｅｌｌｏ　ｔｈｅｒｅ！ |
 | `clap` | Hello 👏 there! 👏 I 👏 love 👏 this 👏 channel. |
 | `smol` | ʰᵉˡˡᵒ ᵗʰᵉʳᵉ! ⁱ ˡᵒᵛᵉ ᵗʰⁱˢ ᶜʰᵃⁿⁿᵉˡ. |
+| `hulk` | HULK THINK MEETING AT THREE. HULK SMASH! |
+| `batman` | I WILL FIND THEM... I'M BATMAN. |
+| `cap` | That is a darn shame. Language! |
+| `logan` | Ya are talkin' 'bout fightin' yer bub, awright? |
 | `chaos` | A different one of the above for every message. |
+
+The first five mangle spelling. The four character voices rewrite vocabulary
+and cadence instead — Hulk drops articles and the copula, Cap softens
+profanity and says *Language!* when he had to, Logan drops his g's — so a
+line with nothing to rewrite comes back as it was, on purpose.
 
 Every style routes through `protect.py`, so links, mentions, custom emoji and
 code survive all of them. Adding one means writing the function and adding a
