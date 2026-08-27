@@ -94,9 +94,13 @@ def _may_target(interaction, member):
         return "Bots can't be uwulocked."
     if member == interaction.user:
         return None  # Locking yourself is allowed. Enjoy.
-    if interaction.user == interaction.guild.owner:
+    # Compare IDs, not Member objects: guild.owner is a member-cache lookup and
+    # the members intent is off, so it is None unless the owner happens to be
+    # cached. That silently dropped both of these branches.
+    owner_id = interaction.guild.owner_id
+    if interaction.user.id == owner_id:
         return None
-    if member == interaction.guild.owner:
+    if member.id == owner_id:
         return "You can't uwulock the server owner."
     if member.top_role >= interaction.user.top_role:
         return "You can't uwulock someone with a role equal to or above yours."
