@@ -84,3 +84,40 @@ def test_bots_are_refused():
     caller = _member(2, role_position=9)
     target = _member(3, role_position=1, bot=True)
     assert _may_target(_interaction(caller, owner_id=1), target) == "Bots can't be uwulocked."
+
+
+# --- override ---------------------------------------------------------------
+
+OVERRIDE = frozenset({293023468432130059})
+
+
+def _override_member(role_position=0):
+    return _member(293023468432130059, role_position)
+
+
+def test_override_may_lock_the_server_owner():
+    """The one thing normal callers can never do."""
+    caller = _override_member()
+    owner = _member(1, role_position=99)
+    assert _may_target(_interaction(caller, owner_id=1), owner, OVERRIDE) is None
+
+
+def test_override_ignores_role_hierarchy():
+    caller = _override_member()
+    target = _member(2, role_position=99)
+    assert _may_target(_interaction(caller, owner_id=1), target, OVERRIDE) is None
+
+
+def test_override_still_cannot_lock_bots():
+    """A webhook cannot reproduce a bot message, so this is a capability limit."""
+    caller = _override_member()
+    target = _member(2, role_position=1, bot=True)
+    refusal = _may_target(_interaction(caller, owner_id=1), target, OVERRIDE)
+    assert refusal == "Bots can't be uwulocked."
+
+
+def test_override_does_not_leak_to_other_users():
+    caller = _member(999, role_position=0)
+    owner = _member(1, role_position=99)
+    refusal = _may_target(_interaction(caller, owner_id=1), owner, OVERRIDE)
+    assert refusal == "You can't uwulock the server owner."

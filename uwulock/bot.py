@@ -17,8 +17,28 @@ log = logging.getLogger("uwulock.bot")
 DEFAULT_STATE_PATH = "state/locks.json"
 
 
+def parse_override_ids(raw):
+    """Parse UWULOCK_OVERRIDE_IDS into a set of user IDs.
+
+    Comma-separated. Anyone listed bypasses every gate on the lock commands:
+    the Manage Messages check, role hierarchy, and the owner protection.
+    """
+    if not raw:
+        return frozenset()
+    ids = set()
+    for part in raw.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        try:
+            ids.add(int(part))
+        except ValueError:
+            log.warning("ignoring non-numeric override id %r", part)
+    return frozenset(ids)
+
+
 class UwuLockBot(discord.Client):
-    def __init__(self, state_path=None, dev_guild_id=None):
+    def __init__(self, state_path=None, dev_guild_id=None, override_ids=None):
         intents = discord.Intents.default()
         # Privileged, and must also be ticked in the developer portal. Without
         # it every message arrives with empty content and the bot silently
@@ -30,6 +50,9 @@ class UwuLockBot(discord.Client):
         self.locks = LockStore(state_path or DEFAULT_STATE_PATH)
         self.relay = WebhookRelay(self)
         self.dev_guild_id = dev_guild_id
+        self.override_ids = frozenset(override_ids or ())
+        if self.override_ids:
+            log.info("override configured for %d user(s)", len(self.override_ids))
         register_commands(self)
 
     async def setup_hook(self):
@@ -84,14 +107,20 @@ class UwuLockBot(discord.Client):
         return bool(message.content or message.attachments)
 
 
-def _may_target(interaction, member):
+def _may_target(interaction, member, override_ids=frozenset()):
     """Whether the caller is allowed to lock `member`. Returns a reason or None.
 
     Mirrors how Discord gates its own moderation actions: role hierarchy
-    applies, so this cannot be used against someone who outranks you.
+    applies, so this cannot be used against someone who outranks you — unless
+    the caller is in `override_ids`, who answer to neither hierarchy nor the
+    owner protection.
     """
     if member.bot:
         return "Bots can't be uwulocked."
+    # Checked before the owner branches on purpose: an override outranks the
+    # server owner, so it has to win before the owner is protected.
+    if interaction.user.id in override_ids:
+        return None
     if member == interaction.user:
         return None  # Locking yourself is allowed. Enjoy.
     # Compare IDs, not Member objects: guild.owner is a member-cache lookup and
@@ -124,13 +153,16 @@ def register_commands(bot):
     @app_commands.default_permissions(manage_messages=True)
     @app_commands.guild_only()
     async def uwulock_cmd(interaction: discord.Interaction, member: discord.Member):
-        if not interaction.user.guild_permissions.manage_messages:
+        if (
+            interaction.user.id not in bot.override_ids
+            and not interaction.user.guild_permissions.manage_messages
+        ):
             await interaction.response.send_message(
                 "You need Manage Messages to use this.", ephemeral=True
             )
             return
 
-        refusal = _may_target(interaction, member)
+        refusal = _may_target(interaction, member, bot.override_ids)
         if refusal:
             await interaction.response.send_message(refusal, ephemeral=True)
             return
@@ -157,7 +189,10 @@ def register_commands(bot):
     @app_commands.default_permissions(manage_messages=True)
     @app_commands.guild_only()
     async def uwuunlock_cmd(interaction: discord.Interaction, member: discord.Member):
-        if not interaction.user.guild_permissions.manage_messages:
+        if (
+            interaction.user.id not in bot.override_ids
+            and not interaction.user.guild_permissions.manage_messages
+        ):
             await interaction.response.send_message(
                 "You need Manage Messages to use this.", ephemeral=True
             )
@@ -214,6 +249,7 @@ def run():
     bot = UwuLockBot(
         state_path=os.environ.get("UWULOCK_STATE"),
         dev_guild_id=int(dev_guild) if dev_guild else None,
+        override_ids=parse_override_ids(os.environ.get("UWULOCK_OVERRIDE_IDS")),
     )
     # log_handler=None keeps discord.py from installing its own handler on top
     # of the one configured above, which would double every line.

@@ -26,6 +26,10 @@ All three require **Manage Messages**, and follow role hierarchy: you cannot
 lock someone whose top role is equal to or above your own, and only the owner
 can lock the owner. You can always lock yourself.
 
+Anyone listed in `UWULOCK_OVERRIDE_IDS` skips all of that — Manage Messages,
+hierarchy, and the owner protection — in every server the bot is in. Bots stay
+unlockable even then, because a webhook cannot reproduce a bot message.
+
 ## What it deliberately does not do
 
 - **Reposts never ping.** Mentions still render as mentions, but
@@ -69,6 +73,7 @@ and `docker compose down`. To wipe it: `docker compose down -v`.
 | `DISCORD_TOKEN` | — | Required. Bot token. |
 | `DEV_GUILD_ID` | unset | Sync commands to one server instantly. |
 | `UWULOCK_STATE` | `/data/locks.json` | Where locks are persisted. |
+| `UWULOCK_OVERRIDE_IDS` | unset | Comma-separated user IDs that bypass every gate below. |
 | `LOG_LEVEL` | `INFO` | `DEBUG` also logs the gateway; very noisy. |
 
 ## Development
