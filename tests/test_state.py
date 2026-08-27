@@ -68,7 +68,7 @@ def test_corrupt_state_file_starts_empty_rather_than_crashing(tmp_path):
     assert store.lock(1, 42) is True
 
 
-# --- styles and expiry ------------------------------------------------------
+# --- styles, expiry and the escape counter ---------------------------------
 
 
 def test_style_defaults_to_uwu_and_round_trips(store):
@@ -121,6 +121,14 @@ def test_expired_lists_only_what_has_run_out(store):
     store.lock(1, 3)  # indefinite
     assert [user for _, user, _ in store.expired()] == [1]
 
+
+def test_attempts_climb_and_reset_on_unlock(store):
+    store.lock(1, 42)
+    assert store.note_attempt(1, 42) == 1
+    assert store.note_attempt(1, 42) == 2
+    store.unlock(1, 42)
+    store.lock(1, 42)
+    assert store.record_for(1, 42)["attempts"] == 0
 
 
 def test_old_list_format_is_migrated_on_load(tmp_path):

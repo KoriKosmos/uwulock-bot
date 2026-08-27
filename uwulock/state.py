@@ -36,6 +36,9 @@ def _record(style=DEFAULT_STYLE, until=None, by=None, since=None, channel=None):
         # in the same place rather than silently.
         "channel": channel,
         "since": since if since is not None else time.time(),
+        # Failed /uwuescape rolls, which nudge the odds up. Reset on unlock.
+        "attempts": 0,
+        "last_attempt": None,
     }
 
 
@@ -159,6 +162,15 @@ class LockStore:
         self._save()
         return True
 
+    def note_attempt(self, guild_id, user_id, now=None):
+        """Count a failed escape roll. Returns the new total."""
+        record = self._live_record(guild_id, user_id)
+        if record is None:
+            return 0
+        record["attempts"] = record.get("attempts", 0) + 1
+        record["last_attempt"] = now if now is not None else time.time()
+        self._save()
+        return record["attempts"]
 
     def locked_in(self, guild_id):
         """Every live lock in one guild as (user id, record), newest last."""

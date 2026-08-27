@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import os
+import random
 import time
 
 import discord
@@ -24,6 +25,13 @@ DEFAULT_STATE_PATH = "state/locks.json"
 # announced, not whether it happens.
 SWEEP_SECONDS = 20
 
+# /uwuescape: the roll a locked user can make to free themselves.
+ESCAPE_BASE_CHANCE = 0.15
+# Each failed roll adds this much, so a run of bad luck cannot last forever.
+ESCAPE_PITY = 0.10
+ESCAPE_MAX_CHANCE = 0.75
+# Long enough that spamming the command is not a strategy.
+ESCAPE_COOLDOWN = 300
 
 
 def parse_override_ids(raw):
@@ -208,6 +216,10 @@ def _describe_lock(user_id, record, now=None):
     return f"{line}, {duration_mod.humanise(left)} left"
 
 
+def _escape_chance(attempts):
+    """Odds of this roll succeeding, improving with each previous failure."""
+    return min(ESCAPE_MAX_CHANCE, ESCAPE_BASE_CHANCE + ESCAPE_PITY * attempts)
+
 
 def register_commands(bot):
     """Attach the slash commands to the bot's tree.
@@ -361,6 +373,56 @@ def register_commands(bot):
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
+    @bot.tree.command(
+        name="uwuescape", description="Roll to free yourself. Odds improve as you fail."
+    )
+    @app_commands.guild_only()
+    async def uwuescape_cmd(interaction: discord.Interaction):
+        # Deliberately ungated: this is the one command a locked member is
+        # meant to be able to reach, and it only ever affects themselves.
+        record = bot.locks.record_for(interaction.guild.id, interaction.user.id)
+        if record is None:
+            await interaction.response.send_message(
+                "You're not uwulocked. Nothing to escape.", ephemeral=True
+            )
+            return
+
+        now = time.time()
+        last = record.get("last_attempt")
+        if last is not None and now - last < ESCAPE_COOLDOWN:
+            wait = duration_mod.humanise(ESCAPE_COOLDOWN - (now - last))
+            await interaction.response.send_message(
+                f"Still catching your breath. Try again in {wait}.", ephemeral=True
+            )
+            return
+
+        attempts = record.get("attempts", 0)
+        chance = _escape_chance(attempts)
+        if random.random() >= chance:
+            attempts = bot.locks.note_attempt(
+                interaction.guild.id, interaction.user.id, now=now
+            )
+            odds = round(_escape_chance(attempts) * 100)
+            # Their own style, because being told you failed in the voice the
+            # lock gave you is the joke working as intended.
+            taunt = styles.apply_style(
+                record.get("style"), "So close! Not this time."
+            )
+            await interaction.response.send_message(
+                f"{taunt} (next roll: {odds}%)", ephemeral=True
+            )
+            return
+
+        bot.locks.unlock(interaction.guild.id, interaction.user.id)
+        log.info(
+            "%s escaped in guild %s after %d failed roll(s)",
+            interaction.user.id, interaction.guild.id, attempts,
+        )
+        rolls = "first try" if attempts == 0 else f"{attempts + 1} tries"
+        await interaction.response.send_message(
+            f"{interaction.user.mention} broke free on the {rolls}. Congratulations.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
 
     @bot.tree.command(
         name="uwulocked", description="List everyone currently uwulocked here."
