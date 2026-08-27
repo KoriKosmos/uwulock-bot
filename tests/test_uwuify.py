@@ -58,3 +58,54 @@ def test_fenced_block_wins_over_inline_backticks():
     """The fence must be one protected span, not two inline-code spans."""
     text = "```\nlorem ipsum\n```"
     assert uwuify(text, seed=3) == text
+
+
+def _faces_over_many_seeds(text="Hello. Hi. Hey.", seeds=400):
+    """Collect every face the transform appends across a lot of dice rolls."""
+    from uwulock.uwuify import FACES, KAOMOJI
+
+    seen = set()
+    for seed in range(seeds):
+        out = uwuify(text, seed=seed)
+        for face in FACES + KAOMOJI:
+            if face.strip() in out:
+                seen.add(face)
+    return seen
+
+
+def test_kaomoji_are_reachable():
+    from uwulock.uwuify import KAOMOJI
+
+    seen = _faces_over_many_seeds()
+    assert seen & set(KAOMOJI), "no kaomoji ever appeared"
+
+
+def test_ascii_faces_are_still_reachable():
+    from uwulock.uwuify import FACES
+
+    seen = _faces_over_many_seeds()
+    assert seen & set(FACES), "adding kaomoji crowded out the ASCII faces"
+
+
+def test_most_sentences_get_no_face():
+    """Faces are a garnish; a face on every sentence is unreadable."""
+    from uwulock.uwuify import FACES, KAOMOJI
+
+    plain = 0
+    trials = 300
+    for seed in range(trials):
+        out = uwuify("Hello.", seed=seed)
+        if not any(face.strip() in out for face in FACES + KAOMOJI):
+            plain += 1
+    assert 0.5 < plain / trials < 0.85, f"{plain}/{trials} sentences went bare"
+
+
+def test_kaomoji_survive_the_letter_rules():
+    """Faces are appended after the substitutions, so no w-ification of them."""
+    from uwulock.uwuify import KAOMOJI
+
+    for seed in range(400):
+        out = uwuify("Hello.", seed=seed)
+        for face in KAOMOJI:
+            if face.strip() in out:
+                assert face in out, "a kaomoji came back mangled"

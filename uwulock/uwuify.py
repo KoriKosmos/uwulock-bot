@@ -65,7 +65,29 @@ def _match_case(source, replacement):
 
 # Appended to a sentence at random. Kept small on purpose — a long tail of
 # rare faces reads as noise rather than a bit.
-FACES = ["", "", "", " uwu", " owo", " >w<", " ^-^", " :3", " ~"]
+FACES = [" uwu", " owo", " >w<", " ^-^", " :3", " ~"]
+
+# Japanese-style faces. Separate from FACES because they are much wider on
+# screen, so they want to land less often than the two-character ones.
+KAOMOJI = [
+    " (◕‿◕)",
+    " (･ω･)",
+    " ( ˘ω˘ )",
+    " (＾• ω •＾)",
+    " (*≧ω≦*)",
+    " ヽ(･∀･)ﾉ",
+    " (｡•́‿•̀｡)",
+    " (>ω<)",
+]
+
+# How often a sentence gets a face at all. Two in three get none, which is
+# what the three blank entries in the old nine-item FACES list worked out to.
+# Split out so that adding faces changes the variety, not the frequency.
+FACE_CHANCE = 1 / 3
+
+# Of the sentences that do get a face, how many get a kaomoji instead of an
+# ASCII one.
+KAOMOJI_CHANCE = 0.35
 
 # How often a word that can stutter does. Every word stuttering is unreadable;
 # none at all loses half the effect.
@@ -82,6 +104,14 @@ def _stutter(word, rng):
     if rng.random() >= STUTTER_CHANCE:
         return word
     return f"{word[0]}-{word}"
+
+
+def _pick_face(rng):
+    """Maybe return a face to append to a sentence. Usually returns nothing."""
+    if rng.random() >= FACE_CHANCE:
+        return ""
+    pool = KAOMOJI if rng.random() < KAOMOJI_CHANCE else FACES
+    return rng.choice(pool)
 
 
 def _uwuify_span(text, rng):
@@ -102,7 +132,7 @@ def _uwuify_span(text, rng):
     # e.g. "3.5", hence the lookahead for a space or end of string.
     return re.sub(
         r"([.!?])(?=\s|$)",
-        lambda m: m.group(1) + rng.choice(FACES),
+        lambda m: m.group(1) + _pick_face(rng),
         text,
     )
 
