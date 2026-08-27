@@ -1,0 +1,13 @@
+# Secrets. The token lives in .env on the host and never in the repo.
+.env
+
+# Runtime state (who is currently locked). Lives on a mounted volume in
+# production; this entry only matters when running the bot straight from a
+# checkout.
+state/
+*.state.json
+
+__pycache__/
+*.py[cod]
+.venv/
+venv/
