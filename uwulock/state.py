@@ -1,6 +1,6 @@
 """Who is currently uwulocked, persisted across restarts.
 
-A JSON file is enough at this size: the whole dataset is a handful of user IDs
+A JSON file is enough at this size: the whole dataset is a handful of records
 per guild, reads happen on every message so they are served from memory, and
 writes only happen on an explicit lock/unlock. If this ever grows beyond a few
 guilds, swap the two file functions for a real store — nothing else touches
@@ -9,18 +9,34 @@ disk.
 Writes go through a temp file and an atomic rename. Being killed mid-write is
 routine for a container, and a half-written JSON file would mean the bot comes
 back up having forgotten every lock.
+
+A lock used to be nothing but a user ID in a set. It carries a style now, so
+`_load` upgrades the old shape on read — an existing state volume must not
+lose its locks on deploy.
 """
 
 import json
 import logging
 import os
 import tempfile
+import time
 
 log = logging.getLogger("uwulock.state")
 
+DEFAULT_STYLE = "uwu"
+
+
+def _record(style=DEFAULT_STYLE, by=None, since=None):
+    """One lock: the style it applies, and who set it when."""
+    return {
+        "style": style,
+        "by": by,
+        "since": since if since is not None else time.time(),
+    }
+
 
 class LockStore:
-    """A guild -> set-of-user-ids mapping backed by a JSON file."""
+    """A guild -> {user id: lock record} mapping backed by a JSON file."""
 
     def __init__(self, path):
         self.path = path
@@ -40,13 +56,26 @@ class LockStore:
 
         # JSON object keys are always strings, and so are the IDs inside, which
         # is fine: they are only ever compared against str(id) or used as keys.
-        return {guild: set(users) for guild, users in raw.items()}
+        migrated = 0
+        locks = {}
+        for guild, users in raw.items():
+            if isinstance(users, list):
+                # Pre-styles format: a bare list of user IDs.
+                locks[guild] = {str(user): _record() for user in users}
+                migrated += len(users)
+                continue
+            locks[guild] = {
+                str(user): {**_record(), **rec} for user, rec in users.items()
+            }
+        if migrated:
+            log.info("migrated %d lock(s) from the pre-styles format", migrated)
+        return locks
 
     def _save(self):
         parent = os.path.dirname(os.path.abspath(self.path))
         os.makedirs(parent, exist_ok=True)
         serialisable = {
-            guild: sorted(users) for guild, users in self._locks.items() if users
+            guild: users for guild, users in self._locks.items() if users
         }
 
         # NamedTemporaryFile in the same directory, because rename is only
@@ -57,7 +86,7 @@ class LockStore:
         )
         try:
             with handle:
-                json.dump(serialisable, handle, indent=2)
+                json.dump(serialisable, handle, indent=2, sort_keys=True)
             os.replace(handle.name, self.path)
         except OSError as exc:
             log.error("could not write lock state to %s: %s", self.path, exc)
@@ -66,16 +95,29 @@ class LockStore:
             except OSError:
                 pass
 
+    def _live_record(self, guild_id, user_id):
+        """The lock record for this user, or None."""
+        return self._locks.get(str(guild_id), {}).get(str(user_id))
+
     def is_locked(self, guild_id, user_id):
         """Hot path — called for every message the bot sees."""
-        return str(user_id) in self._locks.get(str(guild_id), ())
+        return self._live_record(guild_id, user_id) is not None
 
-    def lock(self, guild_id, user_id):
+    def style_for(self, guild_id, user_id):
+        """The style name to transform this user's messages with."""
+        record = self._live_record(guild_id, user_id)
+        return (record or {}).get("style", DEFAULT_STYLE)
+
+    def record_for(self, guild_id, user_id):
+        """The live lock record, or None."""
+        return self._live_record(guild_id, user_id)
+
+    def lock(self, guild_id, user_id, style=DEFAULT_STYLE, by=None):
         """Returns False if the user was already locked, so callers can say so."""
-        users = self._locks.setdefault(str(guild_id), set())
-        if str(user_id) in users:
+        users = self._locks.setdefault(str(guild_id), {})
+        if self._live_record(guild_id, user_id) is not None:
             return False
-        users.add(str(user_id))
+        users[str(user_id)] = _record(style=style, by=by)
         self._save()
         return True
 
@@ -84,12 +126,29 @@ class LockStore:
         users = self._locks.get(str(guild_id))
         if not users or str(user_id) not in users:
             return False
-        users.discard(str(user_id))
+        del users[str(user_id)]
         if not users:
             del self._locks[str(guild_id)]
         self._save()
         return True
 
+    def set_style(self, guild_id, user_id, style):
+        """Restyle a live lock. False if they are not locked."""
+        record = self._live_record(guild_id, user_id)
+        if record is None:
+            return False
+        record["style"] = style
+        self._save()
+        return True
+
+
     def locked_in(self, guild_id):
-        """Every locked user ID in one guild, as ints, for rendering a list."""
-        return sorted(int(user) for user in self._locks.get(str(guild_id), ()))
+        """Every live lock in one guild as (user id, record), newest last."""
+        users = self._locks.get(str(guild_id), {})
+        live = [
+            (int(user), record)
+            for user, record in users.items()
+            if self._live_record(guild_id, user) is not None
+        ]
+        return sorted(live, key=lambda pair: (pair[1].get("since") or 0, pair[0]))
+

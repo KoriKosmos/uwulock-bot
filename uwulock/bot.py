@@ -6,15 +6,16 @@ import os
 import discord
 from discord import app_commands
 
+from . import styles
 from .relay import WebhookRelay
 from .state import LockStore
-from .uwuify import uwuify
 
 log = logging.getLogger("uwulock.bot")
 
 # Where the lock state lives. Overridable because in the container it has to
 # sit on a mounted volume, not inside the image.
 DEFAULT_STATE_PATH = "state/locks.json"
+
 
 
 def parse_override_ids(raw):
@@ -71,11 +72,13 @@ class UwuLockBot(discord.Client):
     async def on_ready(self):
         log.info("connected as %s (%s)", self.user, self.user.id)
 
+
     async def on_message(self, message):
         if not self._should_uwulock(message):
             return
 
-        content = uwuify(message.content)
+        style = self.locks.style_for(message.guild.id, message.author.id)
+        content = styles.apply_style(style, message.content)
 
         # Repost first. If it fails — no Manage Webhooks, webhook cap reached —
         # the original must survive, or the bot eats messages and says nothing.
@@ -136,6 +139,25 @@ def _may_target(interaction, member, override_ids=frozenset()):
     return None
 
 
+# Built once at import: Discord wants the option list up front, and the
+# registry is static.
+STYLE_CHOICES = [
+    app_commands.Choice(name=label, value=name)
+    for name, label in styles.choices()
+]
+
+
+def _style_label(name):
+    if name == styles.CHAOS:
+        return "chaos"
+    return styles.STYLES.get(name, styles.STYLES[styles.DEFAULT_STYLE]).label
+
+
+def _describe_lock(user_id, record):
+    """One line for /uwulocked: who, and in what style."""
+    return f"- <@{user_id}> — {_style_label(record.get('style'))}"
+
+
 def register_commands(bot):
     """Attach the slash commands to the bot's tree.
 
@@ -149,10 +171,18 @@ def register_commands(bot):
         name="uwulock",
         description="Uwuify everything a member says until they're unlocked.",
     )
-    @app_commands.describe(member="Who to uwulock")
+    @app_commands.describe(
+        member="Who to uwulock",
+        style="How their messages get mangled. Defaults to uwu.",
+    )
+    @app_commands.choices(style=STYLE_CHOICES)
     @app_commands.default_permissions(manage_messages=True)
     @app_commands.guild_only()
-    async def uwulock_cmd(interaction: discord.Interaction, member: discord.Member):
+    async def uwulock_cmd(
+        interaction: discord.Interaction,
+        member: discord.Member,
+        style: app_commands.Choice[str] = None,
+    ):
         if (
             interaction.user.id not in bot.override_ids
             and not interaction.user.guild_permissions.manage_messages
@@ -167,20 +197,27 @@ def register_commands(bot):
             await interaction.response.send_message(refusal, ephemeral=True)
             return
 
-        if not bot.locks.lock(interaction.guild.id, member.id):
+        style_name = style.value if style else styles.DEFAULT_STYLE
+
+        if not bot.locks.lock(
+            interaction.guild.id, member.id, style=style_name, by=interaction.user.id
+        ):
             await interaction.response.send_message(
-                f"{member.display_name} is already uwulocked.", ephemeral=True
+                f"{member.display_name} is already uwulocked. "
+                f"Use `/uwustyle` to change how.",
+                ephemeral=True,
             )
             return
 
         log.info(
-            "%s locked %s in guild %s",
-            interaction.user.id, member.id, interaction.guild.id,
+            "%s locked %s in guild %s (style=%s)",
+            interaction.user.id, member.id, interaction.guild.id, style_name,
         )
+        detail = f" in **{_style_label(style_name)}**"
         # Public on purpose: an impersonation-shaped feature should not be
         # usable silently.
         await interaction.response.send_message(
-            f"{member.mention} has been uwulocked. owo",
+            f"{member.mention} has been uwulocked{detail}. owo",
             allowed_mentions=discord.AllowedMentions.none(),
         )
 
@@ -214,6 +251,50 @@ def register_commands(bot):
         )
 
     @bot.tree.command(
+        name="uwustyle", description="Change how an already-locked member is mangled."
+    )
+    @app_commands.describe(member="Who to restyle", style="The new style")
+    @app_commands.choices(style=STYLE_CHOICES)
+    @app_commands.default_permissions(manage_messages=True)
+    @app_commands.guild_only()
+    async def uwustyle_cmd(
+        interaction: discord.Interaction,
+        member: discord.Member,
+        style: app_commands.Choice[str],
+    ):
+        if (
+            interaction.user.id not in bot.override_ids
+            and not interaction.user.guild_permissions.manage_messages
+        ):
+            await interaction.response.send_message(
+                "You need Manage Messages to use this.", ephemeral=True
+            )
+            return
+
+        # Restyling is as strong as locking — it decides what words come out
+        # under someone's name — so it answers to the same hierarchy.
+        refusal = _may_target(interaction, member, bot.override_ids)
+        if refusal:
+            await interaction.response.send_message(refusal, ephemeral=True)
+            return
+
+        if not bot.locks.set_style(interaction.guild.id, member.id, style.value):
+            await interaction.response.send_message(
+                f"{member.display_name} isn't uwulocked.", ephemeral=True
+            )
+            return
+
+        log.info(
+            "%s restyled %s to %s in guild %s",
+            interaction.user.id, member.id, style.value, interaction.guild.id,
+        )
+        await interaction.response.send_message(
+            f"{member.mention} is now **{_style_label(style.value)}**.",
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+
+
+    @bot.tree.command(
         name="uwulocked", description="List everyone currently uwulocked here."
     )
     @app_commands.default_permissions(manage_messages=True)
@@ -226,7 +307,7 @@ def register_commands(bot):
             )
             return
 
-        lines = "\n".join(f"- <@{user_id}>" for user_id in locked)
+        lines = "\n".join(_describe_lock(user_id, record) for user_id, record in locked)
         await interaction.response.send_message(
             f"Currently uwulocked:\n{lines}",
             ephemeral=True,
