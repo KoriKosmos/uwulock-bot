@@ -1,34 +1,17 @@
 """Turn ordinary text into uwu-speak.
 
-The transform itself is trivial string munging. The part worth care is what it
-must *not* touch: a URL with an "l" in it stops resolving, a mangled `<@1234>`
-stops being a mention, and a custom emoji is really `<:name:id>` — rewrite any
-of them and the repost is visibly broken rather than funny.
+The transform itself is trivial string munging. What must *not* be touched —
+links, mentions, custom emoji, code — is decided in protect.py, which every
+style shares; this module only says what to do with the rest.
 
-So the text is first split into "protected" spans (left verbatim) and
-everything else (uwuified), rather than running the substitutions over the
-whole string and hoping.
+PROTECTED is re-exported because it was part of this module's surface before
+the split.
 """
 
 import random
 import re
 
-# Spans that pass through untouched. Order matters inside the alternation:
-# fenced blocks must win over inline code, or ``` gets eaten as two inline
-# spans and the fence markers survive into the output.
-PROTECTED = re.compile(
-    r"""
-      ```.*?```                 # fenced code block
-    | `[^`\n]+`                 # inline code
-    | <a?:\w+:\d+>              # custom emoji (animated or not)
-    | <(?:@[!&]?|\#)\d+>        # user, role and channel mentions
-    | <t:\d+(?::[tTdDfFR])?>    # timestamps
-    | https?://\S+              # bare links
-    | <https?://\S+>            # links in no-embed brackets
-    | :[a-z0-9_+-]+:            # :shortcode: emoji
-    """,
-    re.DOTALL | re.VERBOSE | re.IGNORECASE,
-)
+from .protect import PROTECTED, apply_outside_protected
 
 # Whole-word swaps, applied before the letter rules so that "the" reaches "da"
 # instead of being turned into "de" by the r/l pass. Matched case-insensitively
@@ -147,11 +130,4 @@ def uwuify(text, seed=None):
         return text
 
     rng = random.Random(seed)
-    out = []
-    cursor = 0
-    for match in PROTECTED.finditer(text):
-        out.append(_uwuify_span(text[cursor:match.start()], rng))
-        out.append(match.group(0))
-        cursor = match.end()
-    out.append(_uwuify_span(text[cursor:], rng))
-    return "".join(out)
+    return apply_outside_protected(text, lambda span: _uwuify_span(span, rng))
