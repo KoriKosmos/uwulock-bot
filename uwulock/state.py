@@ -10,9 +10,9 @@ Writes go through a temp file and an atomic rename. Being killed mid-write is
 routine for a container, and a half-written JSON file would mean the bot comes
 back up having forgotten every lock.
 
-A lock used to be nothing but a user ID in a set. It carries a style now, so
-`_load` upgrades the old shape on read — an existing state volume must not
-lose its locks on deploy.
+A lock used to be nothing but a user ID in a set. It now carries a style, an
+optional expiry and some bookkeeping, so `_load` upgrades the old shape on
+read — an existing state volume must not lose its locks on deploy.
 """
 
 import json
@@ -26,11 +26,15 @@ log = logging.getLogger("uwulock.state")
 DEFAULT_STYLE = "uwu"
 
 
-def _record(style=DEFAULT_STYLE, by=None, since=None):
-    """One lock: the style it applies, and who set it when."""
+def _record(style=DEFAULT_STYLE, until=None, by=None, since=None, channel=None):
+    """One lock. `until` is an epoch second, or None for indefinite."""
     return {
         "style": style,
+        "until": until,
         "by": by,
+        # Where the lock was announced, so a timed release can be announced
+        # in the same place rather than silently.
+        "channel": channel,
         "since": since if since is not None else time.time(),
     }
 
@@ -95,9 +99,20 @@ class LockStore:
             except OSError:
                 pass
 
-    def _live_record(self, guild_id, user_id):
-        """The lock record for this user, or None."""
-        return self._locks.get(str(guild_id), {}).get(str(user_id))
+    def _live_record(self, guild_id, user_id, now=None):
+        """The record if the lock is live, None if absent or already expired.
+
+        Expiry is decided on read rather than by a timer, so a lock is never
+        enforced past its deadline even if the sweeper is late or the bot was
+        down when it should have fired.
+        """
+        record = self._locks.get(str(guild_id), {}).get(str(user_id))
+        if record is None:
+            return None
+        until = record.get("until")
+        if until is not None and (now if now is not None else time.time()) >= until:
+            return None
+        return record
 
     def is_locked(self, guild_id, user_id):
         """Hot path — called for every message the bot sees."""
@@ -112,12 +127,15 @@ class LockStore:
         """The live lock record, or None."""
         return self._live_record(guild_id, user_id)
 
-    def lock(self, guild_id, user_id, style=DEFAULT_STYLE, by=None):
+    def lock(self, guild_id, user_id, style=DEFAULT_STYLE, until=None,
+             by=None, channel=None):
         """Returns False if the user was already locked, so callers can say so."""
         users = self._locks.setdefault(str(guild_id), {})
         if self._live_record(guild_id, user_id) is not None:
             return False
-        users[str(user_id)] = _record(style=style, by=by)
+        users[str(user_id)] = _record(
+            style=style, until=until, by=by, channel=channel
+        )
         self._save()
         return True
 
@@ -152,3 +170,13 @@ class LockStore:
         ]
         return sorted(live, key=lambda pair: (pair[1].get("since") or 0, pair[0]))
 
+    def expired(self, now=None):
+        """Every (guild id, user id) whose deadline has passed, for the sweeper."""
+        now = now if now is not None else time.time()
+        done = []
+        for guild, users in self._locks.items():
+            for user, record in users.items():
+                until = record.get("until")
+                if until is not None and now >= until:
+                    done.append((int(guild), int(user), record))
+        return done

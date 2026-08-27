@@ -1,11 +1,14 @@
 """The bot itself: slash commands to lock, and the listener that does the work."""
 
+import asyncio
 import logging
 import os
+import time
 
 import discord
 from discord import app_commands
 
+from . import duration as duration_mod
 from . import styles
 from .relay import WebhookRelay
 from .state import LockStore
@@ -15,6 +18,11 @@ log = logging.getLogger("uwulock.bot")
 # Where the lock state lives. Overridable because in the container it has to
 # sit on a mounted volume, not inside the image.
 DEFAULT_STATE_PATH = "state/locks.json"
+
+# How often the sweeper looks for locks that have run out. Expiry is enforced
+# on read regardless, so this only controls how promptly a release is
+# announced, not whether it happens.
+SWEEP_SECONDS = 20
 
 
 
@@ -52,6 +60,7 @@ class UwuLockBot(discord.Client):
         self.relay = WebhookRelay(self)
         self.dev_guild_id = dev_guild_id
         self.override_ids = frozenset(override_ids or ())
+        self._sweeper = None
         if self.override_ids:
             log.info("override configured for %d user(s)", len(self.override_ids))
         register_commands(self)
@@ -69,9 +78,45 @@ class UwuLockBot(discord.Client):
             await self.tree.sync()
             log.info("commands synced globally")
 
+        self._sweeper = asyncio.create_task(self._sweep_expired())
+
     async def on_ready(self):
         log.info("connected as %s (%s)", self.user, self.user.id)
 
+    async def _sweep_expired(self):
+        """Release timed locks and say so where the lock was announced.
+
+        The store already refuses to enforce an expired lock, so this loop is
+        about the announcement and about not leaving dead records on disk. It
+        deliberately never dies: one bad guild must not stop every other
+        release, so failures are logged and the loop carries on.
+        """
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                for guild_id, user_id, record in self.locks.expired():
+                    self.locks.unlock(guild_id, user_id)
+                    log.info("timed lock on %s in %s expired", user_id, guild_id)
+                    await self._announce_release(record, user_id)
+            except Exception:  # noqa: BLE001 — a sweeper that dies is worse
+                log.exception("sweep failed; continuing")
+            await asyncio.sleep(SWEEP_SECONDS)
+
+    async def _announce_release(self, record, user_id):
+        """Best effort. A missing channel is not worth a stack trace."""
+        channel_id = record.get("channel")
+        if channel_id is None:
+            return
+        channel = self.get_channel(int(channel_id))
+        if channel is None:
+            return
+        try:
+            await channel.send(
+                f"<@{user_id}>'s uwulock has run out. They are free.",
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except discord.HTTPException as exc:
+            log.info("could not announce release in %s: %s", channel_id, exc)
 
     async def on_message(self, message):
         if not self._should_uwulock(message):
@@ -153,9 +198,15 @@ def _style_label(name):
     return styles.STYLES.get(name, styles.STYLES[styles.DEFAULT_STYLE]).label
 
 
-def _describe_lock(user_id, record):
-    """One line for /uwulocked: who, and in what style."""
-    return f"- <@{user_id}> — {_style_label(record.get('style'))}"
+def _describe_lock(user_id, record, now=None):
+    """One line for /uwulocked: who, in what style, for how much longer."""
+    line = f"- <@{user_id}> — {_style_label(record.get('style'))}"
+    until = record.get("until")
+    if until is None:
+        return line
+    left = until - (now if now is not None else time.time())
+    return f"{line}, {duration_mod.humanise(left)} left"
+
 
 
 def register_commands(bot):
@@ -174,6 +225,7 @@ def register_commands(bot):
     @app_commands.describe(
         member="Who to uwulock",
         style="How their messages get mangled. Defaults to uwu.",
+        duration="How long, e.g. 30m, 2h, 1h30m. Leave out for indefinite.",
     )
     @app_commands.choices(style=STYLE_CHOICES)
     @app_commands.default_permissions(manage_messages=True)
@@ -182,6 +234,7 @@ def register_commands(bot):
         interaction: discord.Interaction,
         member: discord.Member,
         style: app_commands.Choice[str] = None,
+        duration: str = None,
     ):
         if (
             interaction.user.id not in bot.override_ids
@@ -197,10 +250,22 @@ def register_commands(bot):
             await interaction.response.send_message(refusal, ephemeral=True)
             return
 
+        try:
+            seconds = duration_mod.parse(duration)
+        except duration_mod.BadDuration as exc:
+            await interaction.response.send_message(str(exc), ephemeral=True)
+            return
+
         style_name = style.value if style else styles.DEFAULT_STYLE
+        until = time.time() + seconds if seconds else None
 
         if not bot.locks.lock(
-            interaction.guild.id, member.id, style=style_name, by=interaction.user.id
+            interaction.guild.id,
+            member.id,
+            style=style_name,
+            until=until,
+            by=interaction.user.id,
+            channel=interaction.channel_id,
         ):
             await interaction.response.send_message(
                 f"{member.display_name} is already uwulocked. "
@@ -210,10 +275,13 @@ def register_commands(bot):
             return
 
         log.info(
-            "%s locked %s in guild %s (style=%s)",
-            interaction.user.id, member.id, interaction.guild.id, style_name,
+            "%s locked %s in guild %s (style=%s, for=%s)",
+            interaction.user.id, member.id, interaction.guild.id,
+            style_name, seconds,
         )
         detail = f" in **{_style_label(style_name)}**"
+        if seconds:
+            detail += f" for {duration_mod.humanise(seconds)}"
         # Public on purpose: an impersonation-shaped feature should not be
         # usable silently.
         await interaction.response.send_message(
