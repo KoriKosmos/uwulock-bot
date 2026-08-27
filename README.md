@@ -18,17 +18,52 @@ themselves, which is the joke.
 
 | Command | What it does |
 | --- | --- |
-| `/uwulock <member>` | Locks a member. Announced publicly. |
+| `/uwulock <member> [style] [duration]` | Locks a member. Announced publicly. |
 | `/uwuunlock <member>` | Releases them. |
-| `/uwulocked` | Lists everyone locked in the server (only you see it). |
+| `/uwustyle <member> <style>` | Changes how an already-locked member is mangled. |
+| `/uwulocked` | Lists who is locked, in what style, with time left. |
+| `/uwuescape` | Locked members roll to free themselves. |
 
-All three require **Manage Messages**, and follow role hierarchy: you cannot
+All of them except `/uwuescape` require **Manage Messages**, and follow role hierarchy: you cannot
 lock someone whose top role is equal to or above your own, and only the owner
 can lock the owner. You can always lock yourself.
+
+`/uwuescape` is deliberately ungated: it is the one command a locked member
+is meant to reach, and it only ever affects themselves.
 
 Anyone listed in `UWULOCK_OVERRIDE_IDS` skips all of that — Manage Messages,
 hierarchy, and the owner protection — in every server the bot is in. Bots stay
 unlockable even then, because a webhook cannot reproduce a bot message.
+
+## Styles
+
+A lock carries a style, chosen when it is set and changeable afterwards with
+`/uwustyle`.
+
+| Style | Sample |
+| --- | --- |
+| `uwu` | Hewwo thewe! I wuv dis channyew. uwu |
+| `mock` | HeLlO THeRE! i LoVe tHiS cHAnNel. |
+| `vapor` | Ｈｅｌｌｏ　ｔｈｅｒｅ！ |
+| `clap` | Hello 👏 there! 👏 I 👏 love 👏 this 👏 channel. |
+| `smol` | ʰᵉˡˡᵒ ᵗʰᵉʳᵉ! ⁱ ˡᵒᵛᵉ ᵗʰⁱˢ ᶜʰᵃⁿⁿᵉˡ. |
+| `chaos` | A different one of the above for every message. |
+
+Every style routes through `protect.py`, so links, mentions, custom emoji and
+code survive all of them. Adding one means writing the function and adding a
+`Style` to `STYLES` in `styles.py`; nothing else changes.
+
+## Timed locks and escaping
+
+`/uwulock @someone 30m` releases them automatically. Durations look like
+`30m`, `2h`, `1d` or `1h30m`, from 10 seconds up to 7 days; leave it out for
+an indefinite lock. Expiry is decided whenever a lock is read, so a lock that
+ran out while the bot was down comes back released rather than overstaying.
+
+A locked member can `/uwuescape` to roll for their freedom — 15% at first,
+climbing 10 points per failed roll to a 75% ceiling, with a five-minute
+cooldown between attempts. It never reaches certainty: escaping is luck, not
+patience.
 
 ## What it deliberately does not do
 
@@ -89,10 +124,14 @@ plumbing:
 
 | Module | Responsibility |
 | --- | --- |
-| `uwulock/uwuify.py` | Text transform. Pure functions, no Discord types. |
-| `uwulock/state.py` | Who is locked, persisted to JSON. |
+| `uwulock/protect.py` | What no transform may touch: links, mentions, code. |
+| `uwulock/uwuify.py` | The uwu transform. Pure functions, no Discord types. |
+| `uwulock/styles.py` | The other transforms, and the registry naming them. |
+| `uwulock/duration.py` | Parsing `1h30m`, rendering "29m left". |
+| `uwulock/state.py` | Who is locked, in what style, until when. |
 | `uwulock/relay.py` | Finding, caching and sending through webhooks. |
 | `uwulock/bot.py` | Client, slash commands, the message listener. |
 
-Adding another text transform means adding a module beside `uwuify.py` and a
-choice of which to apply; nothing about the relay or the store has to change.
+Adding another text transform means writing one function and adding a `Style`
+to the registry in `styles.py`; nothing about the relay or the store has to
+change.
